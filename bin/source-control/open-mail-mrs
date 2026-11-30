@@ -14,6 +14,7 @@ import termios
 import time
 import tty
 import unicodedata
+import uuid
 from collections import OrderedDict
 from collections.abc import Sequence
 from concurrent.futures import ThreadPoolExecutor
@@ -955,12 +956,24 @@ def watch_summaries(threads: Sequence[MRThread], issue_urls: dict[str, str], ter
         pass
 
 
-def notify_ready(status: str, failed: bool) -> None:
-    title = "MR review needs attention" if failed else "MR tabs ready"
+def notify_loading_failure(status: str) -> None:
     try:
-        run_osascript(NOTIFY_SCRIPT, [status, title])
+        run_osascript(NOTIFY_SCRIPT, [status, "MR review needs attention"])
     except (OSError, RuntimeError) as exception:
-        print(f"Warning: could not send the ready notification: {exception}", file=sys.stderr)
+        print(f"Warning: could not send the review failure notification: {exception}", file=sys.stderr)
+
+
+def update_ready_notification(*args: str) -> bool:
+    try:
+        subprocess.run(["terminal-notifier", *args], capture_output=True, text=True, timeout=10, check=True)
+    except subprocess.CalledProcessError as exception:
+        message = exception.stderr.strip() or str(exception)
+    except (OSError, subprocess.TimeoutExpired) as exception:
+        message = str(exception)
+    else:
+        return True
+    print(f"Warning: could not update the ready notification: {message}", file=sys.stderr)
+    return False
 
 
 def options() -> tuple[bool, bool]:
@@ -1028,8 +1041,18 @@ def main() -> int:
             print(green(f"Marked {marked_total} notification(s) read; moved {moved_total} notification(s) to Trash."))
         if not dry_run and windows:
             status = "Review tabs opened; some pages failed to load. Mail kept." if loading_errors else "Review tabs are open and ready."
-            notify_ready(status, bool(loading_errors))
-            watch_summaries([thread for threads in windows.values() for thread in threads], issue_urls, terms, status)
+            ready_group = None
+            if loading_errors:
+                notify_loading_failure(status)
+            else:
+                group = f"open-mail-mrs-{uuid.uuid4()}"
+                if update_ready_notification("-group", group, "-title", "MR tabs ready", "-message", status):
+                    ready_group = group
+            try:
+                watch_summaries([thread for threads in windows.values() for thread in threads], issue_urls, terms, status)
+            finally:
+                if ready_group is not None:
+                    update_ready_notification("-remove", ready_group)
             if not loading_errors and os.environ.get("TERM_PROGRAM") == "ghostty" and sys.stdout.isatty():
                 # Restart Ghostty's command timer just before the shell reports the exit.
                 print("\033]133;C\033\\", end="", flush=True)
