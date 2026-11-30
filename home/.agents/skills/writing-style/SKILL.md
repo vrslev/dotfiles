@@ -2,8 +2,8 @@
 name: writing-style
 description: >
   Draft or rewrite prose in Lev's voice: messages, issue comments, professional
-  self-assessments, and technical explanations. Use when asked to write in his
-  style or prepare text for him to use. Does not govern routine agent replies.
+  self-assessments, and technical explanations. Also use for pull and merge
+  request titles and descriptions. Does not govern routine agent replies.
 ---
 
 # Writing in Lev's voice
@@ -58,8 +58,10 @@ labels from code or documentation: “выкатил в прод”, not “за
 Preserve common abbreviations such as API and CI, exact technical names,
 commands, and quotations.
 
-A brief “Привет!” fits a new personal exchange. Preserve an opening supplied
-by the user, such as “Привет)”, and its degree of informality. Light humor or an
+A brief “Привет!” fits a new personal exchange. Omit the recipient's name
+when addressing them unless the user supplies it in the opening or explicitly
+asks to use it. Preserve the user's opening and its degree of informality.
+Light humor or an
 occasional smile can fit casual chat when the context supports it. Keep
 professional evidence and issue comments focused on their content.
 
@@ -70,9 +72,8 @@ suggestions distinguishable; preserve the source's actual degree of commitment.
 
 ## Adapt to the reader
 
-**GitLab merge request:** follow the destination rules in
-[GitLab merge requests](references/gitlab-merge-requests.md) when preparing
-titles or descriptions.
+**Pull or merge request:** follow the opener, disclosure, and destination rules
+in [Pull and merge requests](references/pull-and-merge-requests.md).
 
 **Peer message:** usually point → short explanation → practical suggestion.
 Use shared context and a direct question when it belongs in the intended
