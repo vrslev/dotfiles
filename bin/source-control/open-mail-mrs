@@ -1030,6 +1030,9 @@ def main() -> int:
             status = "Review tabs opened; some pages failed to load. Mail kept." if loading_errors else "Review tabs are open and ready."
             notify_ready(status, bool(loading_errors))
             watch_summaries([thread for threads in windows.values() for thread in threads], issue_urls, terms, status)
+            if not loading_errors and os.environ.get("TERM_PROGRAM") == "ghostty" and sys.stdout.isatty():
+                # Restart Ghostty's command timer just before the shell reports the exit.
+                print("\033]133;C\033\\", end="", flush=True)
         return int(bool(loading_errors))
     except Exception as exception:
         print(f"open-mail-mrs: {exception}", file=sys.stderr)
