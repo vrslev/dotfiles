@@ -7,6 +7,7 @@ import json
 import os
 import re
 import select
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -14,10 +15,10 @@ import termios
 import time
 import tty
 import unicodedata
-import uuid
 from collections import OrderedDict
 from collections.abc import Sequence
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 from typing import cast
 from urllib.parse import quote, urlsplit, urlunsplit
 
@@ -192,6 +193,7 @@ on run urls
     tell application "Safari"
         make new document with properties {URL:item 1 of urls}
         set targetWindow to front window
+        set targetWindowID to id of targetWindow
         set index of targetWindow to (count windows)
         set openedTabs to {current tab of targetWindow}
         repeat with targetURL in rest of urls
@@ -232,10 +234,25 @@ on run urls
             end repeat
         end repeat
         set current tab of targetWindow to item 1 of openedTabs
-        return pageErrors
+        return (targetWindowID as text) & linefeed & pageErrors
     end tell
 end run
 '''.replace("__DIFF_READY_SCRIPT__", json.dumps(DIFF_READY_SCRIPT)).replace("__PAGE_ERROR_SCRIPT__", json.dumps(PAGE_ERROR_SCRIPT))
+
+
+FOCUS_WINDOW_SCRIPT = r'''
+on run argv
+    set targetWindowID to (item 1 of argv) as integer
+    if application "Safari" is not running then return
+    tell application "Safari"
+        if not (exists window id targetWindowID) then return
+        set targetWindow to window id targetWindowID
+        if miniaturized of targetWindow then set miniaturized of targetWindow to false
+        set index of targetWindow to 1
+        activate
+    end tell
+end run
+'''
 
 
 CURRENT_TAB_SCRIPT = r'''
@@ -299,6 +316,21 @@ class MRContext:
 class MRThread:
     notifications: list[Notification]
     context: MRContext
+
+
+@dataclasses.dataclass(frozen=True)
+class ReviewFocus:
+    window_id: int
+    request_path: Path
+
+    def check_request(self) -> None:
+        if not self.request_path.exists():
+            return
+        self.request_path.unlink(missing_ok=True)
+        try:
+            run_osascript(FOCUS_WINDOW_SCRIPT, [str(self.window_id)])
+        except (OSError, RuntimeError) as exception:
+            print(f"Warning: could not focus the review window: {exception}", file=sys.stderr)
 
 
 def group_by_jira(threads: Sequence[MRThread]) -> dict[str | None, list[MRThread]]:
@@ -869,15 +901,18 @@ def summary_key(url: str) -> str:
     return urlunsplit((parsed.scheme, parsed.netloc, path, "", ""))
 
 
-def review_errors(output: str, labels: dict[str, str]) -> list[str]:
+def review_result(output: str, labels: dict[str, str]) -> tuple[int, list[str]]:
+    window_id, _, page_errors = output.partition("\n")
+    if re.fullmatch(r"[0-9]+", window_id) is None:
+        raise RuntimeError("Unexpected Safari window result; notifications were kept.")
     errors: list[str] = []
-    for line in output.strip().splitlines():
+    for line in page_errors.splitlines():
         url, separator, reason = line.partition("\t")
         if not separator or not reason or not url.startswith(("https://", "http://")):
             raise RuntimeError("Unexpected review-page result; notifications were kept.")
         key = summary_key(url)
         errors.append(f"{labels.get(key, key)}: {reason}\n  {key}")
-    return list(dict.fromkeys(errors))
+    return int(window_id), list(dict.fromkeys(errors))
 
 
 def tab_summary(groups: Sequence[Sequence[Notification]], terms: Sequence[str], status: str, heading: str) -> list[str]:
@@ -886,7 +921,9 @@ def tab_summary(groups: Sequence[Sequence[Notification]], terms: Sequence[str], 
     return lines
 
 
-def follow_tab_summary(summaries: dict[str, list[list[Notification]]], terms: Sequence[str], status: str) -> None:
+def follow_tab_summary(
+    summaries: dict[str, list[list[Notification]]], terms: Sequence[str], status: str, focus: ReviewFocus | None,
+) -> None:
     input_fd = sys.stdin.fileno()
     output_fd = sys.stdout.fileno()
     terminal_settings = termios.tcgetattr(input_fd)
@@ -904,6 +941,8 @@ def follow_tab_summary(summaries: dict[str, list[list[Notification]]], terms: Se
         print("\033[?1049h\033[?1007s\033[?1007h", end="", flush=True)
         while True:
             if time.monotonic() >= next_poll:
+                if focus is not None:
+                    focus.check_request()
                 url = run_osascript(CURRENT_TAB_SCRIPT, [])
                 if not url:
                     return
@@ -940,7 +979,9 @@ def follow_tab_summary(summaries: dict[str, list[list[Notification]]], terms: Se
         print("\033[?1007r\033[?1049l", end="", flush=True)
 
 
-def watch_summaries(threads: Sequence[MRThread], issue_urls: dict[str, str], terms: Sequence[str], status: str) -> None:
+def watch_summaries(
+    threads: Sequence[MRThread], issue_urls: dict[str, str], terms: Sequence[str], status: str, focus: ReviewFocus | None = None,
+) -> None:
     summaries: dict[str, list[list[Notification]]] = {}
     for thread in threads:
         urls = [thread.notifications[0].url, *(issue_urls[issue] for issue in thread.context.issues)]
@@ -948,7 +989,7 @@ def watch_summaries(threads: Sequence[MRThread], issue_urls: dict[str, str], ter
             summaries.setdefault(summary_key(url), []).append(thread.notifications)
     try:
         if sys.stdin.isatty() and sys.stdout.isatty():
-            follow_tab_summary(summaries, terms, status)
+            follow_tab_summary(summaries, terms, status, focus)
         else:
             key = summary_key(run_osascript(CURRENT_TAB_SCRIPT, []))
             print("\n".join(tab_summary(summaries.get(key, []), terms, status, "Selected Safari tab")), flush=True)
@@ -974,6 +1015,26 @@ def update_ready_notification(*args: str) -> bool:
         return True
     print(f"Warning: could not update the ready notification: {message}", file=sys.stderr)
     return False
+
+
+def watch_ready_session(
+    threads: Sequence[MRThread], issue_urls: dict[str, str], terms: Sequence[str], window_id: int,
+) -> None:
+    status = "Review tabs are open and ready."
+    with tempfile.TemporaryDirectory(prefix="open-mail-mrs-") as path:
+        session_dir = Path(path)
+        group = session_dir.name
+        focus = ReviewFocus(window_id, session_dir / "focus")
+        # The running review process already has Safari automation permission.
+        click_command = shlex.join(["/usr/bin/touch", str(focus.request_path)])
+        ready = update_ready_notification(
+            "-group", group, "-title", "MR tabs ready", "-message", status, "-execute", click_command,
+        )
+        try:
+            watch_summaries(threads, issue_urls, terms, status, focus)
+        finally:
+            if ready:
+                update_ready_notification("-remove", group)
 
 
 def options() -> tuple[bool, bool]:
@@ -1011,6 +1072,7 @@ def main() -> int:
         issue_urls = {} if dry_run else dict(zip(issues, jira_urls(issues), strict=True))
         labels = {url: issue for issue, url in issue_urls.items()}
         labels.update((thread.notifications[0].url, thread.notifications[0].label) for threads in windows.values() for thread in threads)
+        review_window_ids: dict[str, int] = {}
         loading_errors: list[str] = []
         for window, threads in windows.items():
             urls: list[str] = []
@@ -1026,7 +1088,9 @@ def main() -> int:
                 print(f"\n{bold(cyan(f'Opening {len(urls)} pages in a new Safari window: {window}; waiting for page and diff content…'))}", flush=True)
                 try:
                     output = run_osascript(OPEN_SCRIPT, urls)
-                    loading_errors.extend(f"{window}: {error}" for error in review_errors(output, labels))
+                    window_id, page_errors = review_result(output, labels)
+                    review_window_ids[window] = window_id
+                    loading_errors.extend(f"{window}: {error}" for error in page_errors)
                 except RuntimeError as exception:
                     loading_errors.append(f"{window}: {exception}")
         if loading_errors:
@@ -1040,22 +1104,17 @@ def main() -> int:
             marked_total, moved_total = cleanup_notifications(notifications)
             print(green(f"Marked {marked_total} notification(s) read; moved {moved_total} notification(s) to Trash."))
         if not dry_run and windows:
-            status = "Review tabs opened; some pages failed to load. Mail kept." if loading_errors else "Review tabs are open and ready."
-            ready_group = None
+            review_threads = [thread for threads in windows.values() for thread in threads]
             if loading_errors:
+                status = "Review tabs opened; some pages failed to load. Mail kept."
                 notify_loading_failure(status)
+                watch_summaries(review_threads, issue_urls, terms, status)
             else:
-                group = f"open-mail-mrs-{uuid.uuid4()}"
-                if update_ready_notification("-group", group, "-title", "MR tabs ready", "-message", status):
-                    ready_group = group
-            try:
-                watch_summaries([thread for threads in windows.values() for thread in threads], issue_urls, terms, status)
-            finally:
-                if ready_group is not None:
-                    update_ready_notification("-remove", ready_group)
-            if not loading_errors and os.environ.get("TERM_PROGRAM") == "ghostty" and sys.stdout.isatty():
-                # Restart Ghostty's command timer just before the shell reports the exit.
-                print("\033]133;C\033\\", end="", flush=True)
+                window_id = review_window_ids.get("Assigned to me", next(iter(review_window_ids.values())))
+                watch_ready_session(review_threads, issue_urls, terms, window_id)
+                if os.environ.get("TERM_PROGRAM") == "ghostty" and sys.stdout.isatty():
+                    # Restart Ghostty's command timer just before the shell reports the exit.
+                    print("\033]133;C\033\\", end="", flush=True)
         return int(bool(loading_errors))
     except Exception as exception:
         print(f"open-mail-mrs: {exception}", file=sys.stderr)
