@@ -40,12 +40,11 @@ archive state, checkouts, branches, and worktrees. Backups are saved under
 before writes; this local compatibility integration may need updating when the
 app changes its persistence format.
 
-`sync-repos` invokes reconciliation when the configuration file exists. Its
-configured remote groups live in `~/.config/sync-repos/groups`; discovery clones
-active repositories and leaves existing archived checkouts in place. There is
-no background remote polling: new repositories appear on the next `sync-repos`
-run. A new product or repository outside configured groups still needs an
-explicit configuration entry.
+`sync-repos` discovers and clones active repositories from the remote groups in
+`~/.config/sync-repos/groups` and leaves existing archived checkouts in place.
+After cloning, run `codex-projects-sync --apply` to register new checkouts under
+configured project roots. A new product or repository outside configured
+groups still needs an explicit configuration entry.
 
 Review, branches, commits, diffs, and worktrees remain scoped to each repository
 root. Changing a project's roots does not change the working directory stored

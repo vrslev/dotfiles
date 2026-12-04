@@ -4,7 +4,6 @@
 from __future__ import annotations
 
 import os
-import shutil
 import subprocess
 import sys
 import time
@@ -144,16 +143,6 @@ def main() -> int:
         print("Failed repositories:")
         for repo in failures:
             print(f"  {repo}")
-
-    if (home / ".config/codex-projects/config.json").is_file() and shutil.which(
-        "codex-projects-sync"
-    ):
-        print("\nUpdating Codex projects…", flush=True)
-        result = run("codex-projects-sync", "--apply")
-        details(result)
-        if result.returncode:
-            print(f"{red}FAIL{reset}  Codex projects", flush=True)
-            failed = True
 
     status = f"{red}FAILED{reset}" if failed else f"{green}OK{reset}"
     print(f"\n{status}  sync-repos finished in {time.monotonic() - started:.1f}s.")
