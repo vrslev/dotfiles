@@ -2,19 +2,87 @@
 set -euo pipefail
 export LC_ALL=C
 
-snapshot=$(top -l 3 -s 1 -n 10 -o cpu -stats pid,command,cpu,mem)
-# The first top sample has no per-process CPU rates.
-printf '%s\n' "$snapshot" | awk '/^Processes:/ {sample++}
-    sample > 1 && /^(CPU usage:|PhysMem:|PID|[[:space:]]*[0-9]|$)/'
-memory_pressure -Q
-sysctl vm.swapusage
-df -h /System/Volumes/Data
-# Skip the disk average since boot and keep the one-second sample.
-iostat -d -w 1 -c 2 | awk 'NR != 3'
-pmset -g therm
-printf '\nRecent display and input errors\n'
-events=$(/usr/bin/log show --last 2m --style compact --predicate '
+reported=0
+report() {
+    printf '%s\n' "$1"
+    reported=1
+}
+
+case $(sysctl -n kern.memorystatus_vm_pressure_level 2>/dev/null || true) in
+    1) ;;
+    2) report 'WARN Memory: macOS reports elevated memory pressure. Close an idle memory-heavy app.' ;;
+    4) report 'CRITICAL Memory: macOS reports critical memory pressure. Close idle memory-heavy apps.' ;;
+    *) report 'UNKNOWN Memory: macOS did not provide a pressure level.' ;;
+esac
+
+free_kib=$(df -kP /System/Volumes/Data 2>/dev/null | awk 'NR == 2 {print $4}') || free_kib=
+if [[ ! $free_kib =~ ^[0-9]+$ ]]; then
+    report 'UNKNOWN Disk: could not check free space on the data volume.'
+elif (( free_kib < 10 * 1024 * 1024 )); then
+    report 'WARN Disk: the data volume has less than 10 GiB free. Free up space.'
+fi
+
+if limits=$(pmset -g therm 2>/dev/null | awk '
+    /^Error:/ {failed = 1}
+    /CPU_(Scheduler|Speed)_Limit[[:space:]]*=/ && $NF ~ /^[0-9]+$/ && $NF < 100 {limited = 1}
+    END {
+        if (failed) exit 1
+        if (limited) print "WARN CPU: macOS reports a CPU performance limit."
+    }
+'); then
+    if [[ -n $limits ]]; then report "$limits"; fi
+else
+    report 'UNKNOWN CPU: could not check performance limits.'
+fi
+
+# Discard the first top sample, which has no per-process CPU rates.
+if cpu=$(top -l 3 -s 1 -n 10 -o cpu -stats pid,cpu,command 2>/dev/null | awk '
+    /^Processes:/ {sample++}
+    sample > 1 && /^CPU usage:/ && $NF == "idle" {
+        readings++
+        if ($(NF - 1) + 0 <= 10) busy++
+    }
+    sample > 1 && $1 ~ /^[0-9]+$/ && $2 + 0 >= 90 {
+        pid = $1
+        total[pid] += $2
+        hits[pid]++
+        $1 = $2 = ""
+        sub(/^[[:space:]]+/, "")
+        name[pid] = $0
+    }
+    END {
+        if (readings != 2) exit 1
+        if (busy == readings) print "WARN CPU: System CPU stayed at least 90% busy."
+        for (pid in hits)
+            if (hits[pid] == readings && total[pid] > total[busiest]) busiest = pid
+        if (busiest != "")
+            printf "NOTE CPU: %s (PID %s) used roughly a core or more in both samples. Check it if that app is slow.\n", name[busiest], busiest
+    }
+'); then
+    if [[ -n $cpu ]]; then report "$cpu"; fi
+else
+    report 'UNKNOWN CPU: could not get two usable load samples.'
+fi
+
+if stalls=$(log show --last 2m --style compact --predicate '
     (process == "WindowServer" AND eventMessage CONTAINS[c] "timed out")
-    OR (process IN {"hidd", "TextInputMenuAgent"} AND (messageType == error OR messageType == fault))
-')
-printf '%s\n' "$events" | tail -10
+    OR (process IN {"hidd", "TextInputMenuAgent"} AND
+        (eventMessage CONTAINS[c] "timed out" OR eventMessage CONTAINS[c] "unresponsive"))
+' 2>/dev/null | awk '
+    /^[0-9][0-9][0-9][0-9]-/ && $4 ~ /^WindowServer\[/ {display++}
+    /^[0-9][0-9][0-9][0-9]-/ && $4 ~ /^(hidd|TextInputMenuAgent)\[/ {input++}
+    END {
+        if (display >= 2)
+            printf "CHECK Display: WindowServer logged %d timeouts in two minutes. If several apps lag, try sleeping and waking the display.\n", display
+        if (input >= 2)
+            printf "CHECK Input: macOS logged %d possible input-service stalls in two minutes.\n", input
+    }
+'); then
+    if [[ -n $stalls ]]; then report "$stalls"; fi
+else
+    report 'UNKNOWN Display and input: could not read the recent system log.'
+fi
+
+if (( reported == 0 )); then
+    printf '%s\n' 'OK: No slowdown signals detected by the sampled checks. Run again while the lag is happening.'
+fi
