@@ -1,0 +1,20 @@
+#!/usr/bin/env bash
+set -euo pipefail
+export LC_ALL=C
+
+snapshot=$(top -l 3 -s 1 -n 10 -o cpu -stats pid,command,cpu,mem)
+# The first top sample has no per-process CPU rates.
+printf '%s\n' "$snapshot" | awk '/^Processes:/ {sample++}
+    sample > 1 && /^(CPU usage:|PhysMem:|PID|[[:space:]]*[0-9]|$)/'
+memory_pressure -Q
+sysctl vm.swapusage
+df -h /System/Volumes/Data
+# Skip the disk average since boot and keep the one-second sample.
+iostat -d -w 1 -c 2 | awk 'NR != 3'
+pmset -g therm
+printf '\nRecent display and input errors\n'
+events=$(/usr/bin/log show --last 2m --style compact --predicate '
+    (process == "WindowServer" AND eventMessage CONTAINS[c] "timed out")
+    OR (process IN {"hidd", "TextInputMenuAgent"} AND (messageType == error OR messageType == fault))
+')
+printf '%s\n' "$events" | tail -10
