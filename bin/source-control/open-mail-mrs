@@ -43,23 +43,21 @@ end gitlabMessages
 
 
 READ_SCRIPT = MAILBOX_SCRIPT + r'''
-on cleanText(valueText)
+on cleanField(valueText, lineSeparator)
     set valueText to valueText as text
     set oldDelimiters to AppleScript's text item delimiters
     set AppleScript's text item delimiters to tab
     set textItems to text items of valueText
     set AppleScript's text item delimiters to " "
     set valueText to textItems as text
-    set AppleScript's text item delimiters to linefeed
-    set textItems to text items of valueText
-    set AppleScript's text item delimiters to " "
-    set valueText to textItems as text
-    set AppleScript's text item delimiters to return
-    set textItems to text items of valueText
-    set AppleScript's text item delimiters to " "
-    set valueText to textItems as text
+    set AppleScript's text item delimiters to lineSeparator
+    set valueText to (paragraphs of valueText) as text
     set AppleScript's text item delimiters to oldDelimiters
     return valueText
+end cleanField
+
+on cleanText(valueText)
+    return my cleanField(valueText, " ")
 end cleanText
 
 on safeHeader(mailMessage, headerName)
@@ -108,13 +106,13 @@ on run argv
                         set readStatusText to (read status of mailMessage) as text
                     end try
                     try
-                        set bodyText to content of mailMessage
+                        set bodyText to my cleanField(content of mailMessage, character id 8232)
                     end try
                     set gitlabHost to my safeHeader(mailMessage, "x-gitlab-host")
                     set listUnsubscribe to my safeHeader(mailMessage, "list-unsubscribe")
                     set listId to my safeHeader(mailMessage, "list-id")
                     set notificationReason to my safeHeader(mailMessage, "x-gitlab-notificationreason")
-                    write ((id of mailMessage as text) & tab & (my cleanText(accountId)) & tab & (my cleanText(accountName)) & tab & projectPath & tab & mrIid & tab & gitlabHost & tab & listUnsubscribe & tab & listId & tab & (my cleanText(subjectText)) & tab & (my cleanText(senderText)) & tab & (my cleanText(dateReceivedText)) & tab & (my cleanText(readStatusText)) & tab & (my cleanText(bodyText)) & tab & (my cleanText(notificationReason)) & linefeed) to outputHandle as «class utf8»
+                    write ((id of mailMessage as text) & tab & (my cleanText(accountId)) & tab & (my cleanText(accountName)) & tab & projectPath & tab & mrIid & tab & gitlabHost & tab & listUnsubscribe & tab & listId & tab & (my cleanText(subjectText)) & tab & (my cleanText(senderText)) & tab & (my cleanText(dateReceivedText)) & tab & (my cleanText(readStatusText)) & tab & bodyText & tab & (my cleanText(notificationReason)) & linefeed) to outputHandle as «class utf8»
                 end if
             end repeat
         on error errorMessage number errorNumber
@@ -684,12 +682,56 @@ def subject_title(subject: str) -> str:
     return short_text(mr_title(subject), 92)
 
 
-def short_path(path: str) -> str:
-    path = path.strip()
-    return path.rsplit("/", 1)[-1] if "/" in path else path
+@dataclasses.dataclass(frozen=True)
+class ReviewNote:
+    discussion: bool
+    path: str
+    message: str
 
 
-def describe(notification: Notification, terms: Sequence[str]) -> str:
+def without_diff(text: str) -> str:
+    # Mail renders each GitLab diff row as three lines: old number, new number, source.
+    lines = text.split("\n")
+    index = 0
+    while index + 2 < len(lines):
+        old, new, source = lines[index:index + 3]
+        old, new = old.strip(), new.strip()
+        if not (
+            (old.isdigit() and new.isdigit() and (not source or source.startswith(" ")))
+            or (old.isdigit() and not new and source.startswith("-"))
+            or (not old and new.isdigit() and source.startswith("+"))
+        ):
+            break
+        index += 3
+    return "\n".join(lines[index:])
+
+
+def review_note(body: str) -> ReviewNote | None:
+    body = re.sub(r"[\x00-\x09\x0b-\x1f\x7f-\x9f\ufffc]", " ", body.replace("\u2028", "\n")).lstrip()
+    header = re.match(
+        r"[^:\n]*?\b(started a new discussion|commented on a discussion|commented)"
+        r"(?: on ([^:\n]+))?:[ \t]*\n?",
+        body,
+        re.IGNORECASE,
+    )
+    if not header:
+        return None
+    path = (header[2] or "").strip()
+    text = body[header.end():]
+    if path:
+        text = without_diff(text)
+    text = re.split(
+        r"^(?:(?:—|--)\s+)?(?:Reply to this email directly or )?"
+        r"(?:View it on GitLab[.:]|You're receiving this email because\b)",
+        text, maxsplit=1, flags=re.IGNORECASE | re.MULTILINE,
+    )[0]
+    return ReviewNote(header[1].lower() != "commented", path, text.strip())
+
+
+def describe(notification: Notification, terms: Sequence[str]) -> str | ReviewNote:
+    note = review_note(notification.body)
+    if note:
+        return note
     body = clean_body(notification.body)
     if not body:
         return subject_title(notification.subject)
@@ -717,18 +759,6 @@ def describe(notification: Notification, terms: Sequence[str]) -> str:
     push_match = re.search(r"pushed new commits? to merge request !\d+\s+([0-9a-f]{7,40})\s+-\s+(.+)$", body, re.IGNORECASE)
     if push_match:
         return f"pushed {push_match.group(1)[:8]}: {short_text(push_match.group(2))}"
-
-    discussion_match = re.search(r"(?:started a new discussion|commented on a discussion) on ([^:]+):\s*(.+)$", body, re.IGNORECASE)
-    if discussion_match:
-        return f"discussion on {short_path(discussion_match.group(1))}: {short_text(discussion_match.group(2))}"
-
-    discussion_match = re.search(r"started a new discussion:\s*(.+)$", body, re.IGNORECASE)
-    if discussion_match:
-        return f"new discussion: {short_text(discussion_match.group(1))}"
-
-    comment_match = re.search(r"commented:\s*(.+)$", body, re.IGNORECASE)
-    if comment_match:
-        return f"comment: {short_text(comment_match.group(1))}"
 
     return short_text(body)
 
@@ -778,18 +808,6 @@ def sorted_group_values(groups: OrderedDict[tuple[str, str, str, str], list[Noti
     return sorted(groups.values(), key=lambda group: max(date_sort_key(notification) for notification in group), reverse=True)
 
 
-def unique_notifications(group: Sequence[Notification], terms: Sequence[str]) -> list[Notification]:
-    unique: list[Notification] = []
-    seen: set[tuple[str, str, str]] = set()
-    for notification in sorted(group, key=date_sort_key):
-        key = (received_stamp(notification.date_received), sender_display(notification.sender), describe(notification, terms))
-        if key in seen:
-            continue
-        seen.add(key)
-        unique.append(notification)
-    return unique
-
-
 def received_stamp(date_received: str) -> str:
     match = re.search(
         r"(\d{1,2})\s+([A-Za-z]+)\s+\d{4}\s+at\s+(\d{1,2}:\d{2})",
@@ -802,8 +820,11 @@ def received_stamp(date_received: str) -> str:
     return f"{month} {int(day):02d} {time}"
 
 
-def event_parts(notification: Notification, terms: Sequence[str]) -> tuple[str, str, str]:
-    description = describe(notification, terms)
+def event_parts(sender: str, description: str | ReviewNote) -> tuple[str, str, str]:
+    if isinstance(description, ReviewNote):
+        color, label = (magenta, "DISCUSS") if description.discussion else (cyan, "COMMENT")
+        location = gray(f" · {description.path.rsplit('/', 1)[-1]}") if description.path else ""
+        return color("●"), color(label.ljust(8)), cyan(sender) + location
     if description.startswith("for me:"):
         return (style("★", "1", "33"), style("FOR ME".ljust(8), "1", "33"), yellow(description.removeprefix("for me: ")))
     if description.startswith("merged "):
@@ -814,17 +835,31 @@ def event_parts(notification: Notification, terms: Sequence[str]) -> tuple[str, 
         return (green("✓"), green("RESOLVED".ljust(8)), description.removeprefix("resolved "))
     if description.startswith("pushed "):
         return (blue("↑"), blue("PUSH".ljust(8)), description.removeprefix("pushed "))
-    if "discussion" in description:
-        return (magenta("●"), magenta("DISCUSS".ljust(8)), f"{cyan(sender_display(notification.sender))}: {description}")
-    if description.startswith("comment:"):
-        return (cyan("●"), cyan("COMMENT".ljust(8)), f"{cyan(sender_display(notification.sender))}: {description.removeprefix('comment:').strip()}")
-    return (gray("•"), gray("UPDATE".ljust(8)), f"{cyan(sender_display(notification.sender))}: {description}")
+    return (gray("•"), gray("UPDATE".ljust(8)), f"{cyan(sender)}: {description}")
 
 
-def event_line(notification: Notification, terms: Sequence[str]) -> str:
-    icon, tag, text = event_parts(notification, terms)
-    time = gray(received_stamp(notification.date_received).rjust(12))
-    return f"   {icon} {time} {tag} {text}"
+NOTE_INDENT = "      "
+
+
+def event_lines(group: Sequence[Notification], terms: Sequence[str]) -> list[str]:
+    lines: list[str] = []
+    seen: set[tuple[str, str, str]] = set()
+    for notification in sorted(group, key=date_sort_key):
+        description = describe(notification, terms)
+        sender = sender_display(notification.sender)
+        stamp = received_stamp(notification.date_received)
+        if isinstance(description, ReviewNote):
+            key = (notification.date_received, sender, notification.body)
+        else:
+            key = (stamp, sender, description)
+        if key in seen:
+            continue
+        seen.add(key)
+        icon, tag, text = event_parts(sender, description)
+        lines.append(f"   {icon} {gray(stamp.rjust(12))} {tag} {text}")
+        if isinstance(description, ReviewNote):
+            lines.extend(NOTE_INDENT + line if line else "" for line in description.message.splitlines())
+    return lines
 
 
 def summary_lines(groups: Sequence[Sequence[Notification]], terms: Sequence[str]) -> list[str]:
@@ -832,7 +867,6 @@ def summary_lines(groups: Sequence[Sequence[Notification]], terms: Sequence[str]
     lines = [bold(cyan(f"{len(groups)} MR thread(s) · {unread_total} unread notification(s)"))]
     for index, group in enumerate(groups, start=1):
         first = group[0]
-        events = unique_notifications(group, terms)
         unread_count = sum(1 for notification in group if not notification.read)
         unread = yellow(bold(f"{unread_count} unread")) if unread_count else gray("read")
         count = gray(f"{len(group)} notification(s)")
@@ -841,7 +875,7 @@ def summary_lines(groups: Sequence[Sequence[Notification]], terms: Sequence[str]
         path = gray(first.project_path)
         lines.extend(("", f"{gray(str(index).rjust(2) + '.')} {label} {gray('·')} {title}"))
         lines.append(f"    {path} {gray('·')} {count} {gray('·')} {unread}")
-        lines.extend(event_line(notification, terms) for notification in events)
+        lines.extend(event_lines(group, terms))
     return lines
 
 
@@ -849,6 +883,8 @@ def wrap_summary(lines: Sequence[str], width: int) -> list[str]:
     rows: list[str] = []
     reset = "\033[0m"
     for line in lines:
+        indent = NOTE_INDENT if line.startswith(NOTE_INDENT) and width >= len(NOTE_INDENT) + 2 else ""
+        last_space: tuple[int, int] | None = None
         row: list[str] = []
         style_codes: list[str] = []
         columns = 0
@@ -868,9 +904,20 @@ def wrap_summary(lines: Sequence[str], width: int) -> list[str]:
             if category not in {"Cf", "Mn", "Me"}:
                 cells = 2 if unicodedata.east_asian_width(character) in {"F", "W"} else 1
             if columns + cells > width:
-                rows.append("".join(row) + (reset if style_codes else ""))
-                row = style_codes.copy()
-                columns = 0
+                if last_space and character != " ":
+                    index, column = last_space
+                    rows.append("".join(row[:index]))
+                    row = [indent, *row[index + 1:]]
+                    columns = len(indent) + columns - column - 1
+                else:
+                    rows.append("".join(row) + (reset if style_codes else ""))
+                    row = [indent, *style_codes]
+                    columns = len(indent)
+                last_space = None
+                if indent and character == " ":
+                    continue
+            if indent and character == " " and columns > len(indent):
+                last_space = len(row), columns
             row.append(character)
             columns += cells
         rows.append("".join(row) + (reset if style_codes else ""))
