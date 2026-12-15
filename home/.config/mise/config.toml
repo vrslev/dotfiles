@@ -32,7 +32,6 @@ COMPOSE_PROGRESS = "quiet"
 b = "brew"
 m = "mise"
 dco = "docker compose"
-docker = "$DOTFILES_ROOT/bin/utils/docker"
 g = "git"
 j = "just"
 l = "ls"
@@ -109,6 +108,12 @@ zoxide = "latest"
 bun = "latest"
 "aqua:git-lfs/git-lfs" = "latest"
 
+[tools."github:libracoder/kiri"]
+version = "0.3.3"
+asset_pattern = 'Kiri-*-{{ arch(x64="x86_64") }}.tar.gz'
+bin_path = "Kiri.app/Contents/MacOS"
+postinstall = "kiri setup --no-profiles --no-domains"
+
 [settings]
 activate_aggressive = true
 disable_update_warning = true
@@ -150,7 +155,6 @@ shell = "bash -c"
 "brew:bison" = "latest"
 "brew:ca-certificates" = "latest"
 "brew:cmake" = "latest"
-"brew:colima" = "latest"
 "brew:docker" = "latest"
 "brew:docker-buildx" = "latest"
 "brew:docker-compose" = "latest"
