@@ -32,6 +32,8 @@ Fix verified instruction violations within scope regardless of severity. Report 
 
 Use the in-app browser for web browsing. Do not open or control Safari or another external browser unless I explicitly request it. If the in-app browser is unavailable, explain the limitation before choosing another browser.
 
+If a sandboxed command reports a missing or invalid local credential, or cannot reach the SSH agent, retry a read-only check with `require_escalated` through the normal approval flow before reauthenticating or opening the browser.
+
 The user manages their environment in `~/code/gh/vrslev/dotfiles`. Prefer mise over global installations.
 
 Reuse compatible development and test environments. Check toolchain versions, locked dependencies, local package paths, and concurrent use. Isolate incompatible setups and avoid mutating environments another task is using. Keep environments out of snapshots and use the package manager’s shared cache where available. Remove task-created temporary environments and regenerable build or benchmark artifacts when finished, preserving source, patches, and evidence needed to reproduce the result.
