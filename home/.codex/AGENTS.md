@@ -16,7 +16,11 @@ Proceed with low-risk actions within the authorized scope. Before retrying, veri
 
 Do not disclose internal information, including names, repository paths, hostnames, issue IDs, and URLs, to public or external systems outside its intended audience. Check code, tracked configuration, examples, tests, documentation, commits, and messages before publishing; keep necessary internal values in untracked local configuration.
 
-Make routine, low-risk updates to existing records when the selected workflow requires them and prerequisites are verified. Sending or publishing requires explicit authorization or a user-selected workflow that includes it. When approval is needed for an external action, show the final draft and destination or proposed action before asking. Preserve user-edited external content.
+Make routine, low-risk updates to existing records when the selected workflow requires them and prerequisites are verified. Preserve user-edited external content.
+
+Treat requests to write or revise a message, post, reply, or comment as drafts, even when I name the audience or destination. “Let’s write in the channel” and “напишем в общий канал” mean draft only. Permission to create an MR or issue covers that action alone.
+
+Send or publish only when I explicitly ask you to send or publish that item, approve the draft for delivery, or select a workflow that explicitly includes that delivery. If permission or the destination is unclear, show me the final text and proposed destination and wait for my confirmation. For other external actions requiring approval, show me the proposed action first.
 
 ## Implementation and verification
 
