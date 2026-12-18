@@ -16,11 +16,13 @@ Give the title one clear change. Open the description with one or two sentences 
 
 Keep material risks, compatibility limits, rollout dependencies, failed required checks, readiness gaps and useful links visible. If a measurement is central, include the result and its limits up front. Report runtime behavior only when verified.
 
-Put supporting rationale, methods and evidence in one closed `<details>` block. Use the full name of the model that wrote the explanation in `<summary>`, followed by its reasoning effort if known. If the model is unknown, keep necessary details inline. Omit the block when the opening suffices.
+Put supporting rationale, methods and evidence in one closed `<details>` block. Put the model attribution in `<summary>`. If the model is unknown, keep necessary details inline. Omit the block when the opening suffices.
+
+For model attribution, use the full name of the model that wrote the explanation followed by its thinking level (reasoning effort), for example `GPT-6.3 Astra High`. Use the actual settings for the task.
 
 Include verification only when it adds evidence beyond ordinary CI. Skip routine CI results, transient status, work history, file inventories and repeated summaries.
 
-For GitLab MRs, use a short English title prefixed with the task ID when available. Write the description in Russian unless the user or repository specifies another language. Start directly with the change. Omit the `Агент:` or `Agent:` prefix and any task ID or task link from the description. If the model is known and there is no `<details>` block, put its full name on the last line.
+For GitLab MRs, use a short English title prefixed with the task ID when available. Write the description in Russian unless the user or repository specifies another language. Start directly with the change. Omit the `Агент:` or `Agent:` prefix and any task ID or task link from the description. If the model is known and there is no `<details>` block, put the model attribution on the last line.
 
 ## Git and external actions
 
