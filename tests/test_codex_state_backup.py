@@ -1,9 +1,11 @@
 import json
 from pathlib import Path
+import plistlib
 import runpy
 import subprocess
 import tempfile
 import unittest
+from unittest.mock import patch
 
 
 SCRIPT = Path(__file__).resolve().parents[1] / 'bin/utils/codex-state-backup'
@@ -39,6 +41,69 @@ class BackupTests(unittest.TestCase):
 
     def git(self, *args: str) -> str:
         return subprocess.check_output(['git', '-C', str(self.repository), *args], text=True).strip()
+
+    def enable_style(self) -> Path:
+        skill = self.root / 'writing-style'
+        (skill / 'references').mkdir(parents=True)
+        for name in ('SKILL.md', 'references/examples.md', 'references/research.md'):
+            (skill / name).write_text(name)
+        self.config['writing_style_dir'] = str(skill)
+        return skill
+
+    def test_automation_digest_and_unknown_fields(self) -> None:
+        source = self.home / 'automations/task/automation.toml'
+        definition = source.read_text()
+        source.write_text(definition + 'model_prompt_sha256="' + 'a' * 64 + '"\n')
+        files = BACKUP['collect'](self.home)
+        self.assertEqual(files['automations/task/automation.toml'], source.read_bytes())
+        for field in ('model_prompt_sha256="bad"', 'unexpected="value"'):
+            source.write_text(definition + field)
+            with self.assertRaises(ValueError):
+                BACKUP['collect'](self.home)
+
+    def test_skill_rejects_secrets_links_and_missing_files(self) -> None:
+        skill = self.enable_style()
+        source = skill / 'references/examples.md'
+        source.write_text(PRIVATE_KEY_HEADER)
+        with self.assertRaisesRegex(ValueError, 'Possible credential'):
+            BACKUP['snapshot'](self.config)
+        source.unlink()
+        with self.assertRaises(FileNotFoundError):
+            BACKUP['snapshot'](self.config)
+        source.symlink_to(skill / 'SKILL.md')
+        with self.assertRaisesRegex(ValueError, 'Symlink'):
+            BACKUP['snapshot'](self.config)
+        (skill / 'references').rename(skill / 'original')
+        (skill / 'references').symlink_to(skill / 'original')
+        with self.assertRaisesRegex(ValueError, 'Linked skill'):
+            BACKUP['snapshot'](self.config)
+
+    def test_skill_manifest_must_be_complete_and_allowlisted(self) -> None:
+        self.enable_style()
+        BACKUP['snapshot'](self.config)
+        snapshot = self.repository / 'snapshot'
+        manifest = snapshot / 'manifest.json'
+        data = json.loads(manifest.read_text())
+        name = 'skills/writing-style/SKILL.md'
+        metadata = data['files'].pop(name)
+        (snapshot / name).unlink()
+        manifest.write_text(json.dumps(data))
+        with self.assertRaisesRegex(ValueError, 'Incomplete writing skill'):
+            BACKUP['verify'](snapshot)
+        data['files']['skills/writing-style/extra.md'] = metadata
+        manifest.write_text(json.dumps(data))
+        with self.assertRaisesRegex(ValueError, 'Unexpected snapshot file'):
+            BACKUP['verify'](snapshot)
+
+    def test_launch_agent_uses_mise_shims(self) -> None:
+        with patch.object(Path, 'home', return_value=self.root), patch('sys.platform', 'darwin'), \
+                patch('subprocess.run'), patch('builtins.print'):
+            BACKUP['install'](self.root / 'config.json', self.repository)
+        agent = self.root / 'Library/LaunchAgents/local.codex-state-backup.plist'
+        job = plistlib.loads(agent.read_bytes())
+        self.assertEqual(job['ProgramArguments'][:3], ['/usr/bin/env', 'python3', str(SCRIPT)])
+        self.assertEqual(job['EnvironmentVariables']['PATH'].split(':')[0],
+                         str(self.root / '.local/share/mise/shims'))
 
     def test_round_trip_filters_and_no_op(self) -> None:
         (self.home / 'memories/.git').mkdir()
@@ -109,6 +174,9 @@ class BackupTests(unittest.TestCase):
         self.assertEqual(readme.read_text(), 'Human edit\n')
 
     def test_restore_cli_only_writes_destination(self) -> None:
+        skill = self.enable_style()
+        (skill / 'extra.md').write_text('ignored')
+        (skill / 'references/private.md').write_text('ignored')
         BACKUP['snapshot'](self.config)
         config = self.root / 'config.json'
         config.write_text(json.dumps(self.config))
@@ -120,6 +188,11 @@ class BackupTests(unittest.TestCase):
                        check=True, capture_output=True)
         self.assertEqual((destination / 'memories/MEMORY.md').read_text(), 'Useful context\n')
         self.assertEqual(source.read_text(), 'Live changes\n')
+        restored = destination / 'skills/writing-style'
+        names = {p.relative_to(restored).as_posix() for p in restored.rglob('*') if p.is_file()}
+        self.assertEqual(names, {'SKILL.md', 'references/examples.md', 'references/research.md'})
+        for name in names:
+            self.assertEqual((restored / name).read_bytes(), (skill / name).read_bytes())
 
     def test_push_disabled_even_with_an_unreachable_origin(self) -> None:
         self.git('remote', 'add', 'origin', str(self.root / 'missing-remote'))

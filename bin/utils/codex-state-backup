@@ -19,10 +19,12 @@ from typing import Any
 
 CONFIG = Path.home() / '.config/codex-state-backup/config.json'
 LABEL = 'local.codex-state-backup'
+STYLE_FILES = {f'skills/writing-style/{name}': name for name in
+               ('SKILL.md', 'references/examples.md', 'references/research.md')}
 AUTOMATION_FIELDS = {'version', 'id', 'kind', 'name', 'prompt', 'status', 'rrule',
                      'target_thread_id', 'created_at', 'updated_at', 'cwds', 'model',
-                     'reasoning_effort', 'execution_environment', 'notification_policy',
-                     'destination', 'project_id'}
+                     'model_prompt_sha256', 'reasoning_effort', 'execution_environment',
+                     'notification_policy', 'destination', 'project_id'}
 ROOT_KEYS = ('project-order', 'pinned-thread-ids', 'electron-saved-workspace-roots')
 ATOM_KEYS = ('flat-project-sidebar-preferences-v1', 'sidebar-collapsed-sections-v1',
              'codex-sidebar-sort-mode-v1', 'sidebar-organize-mode-v1',
@@ -66,8 +68,14 @@ def stable_read(path: Path, scan: bool = True) -> bytes:
     raise ValueError(f'File kept changing: {path}; retry later')
 
 
-def collect(home: Path) -> dict[str, bytes]:
+def collect(home: Path, writing_style: Path | None = None) -> dict[str, bytes]:
     files: dict[str, bytes] = {}
+    if writing_style is not None:
+        for target, name in STYLE_FILES.items():
+            source = writing_style / name
+            if any(parent.is_symlink() for parent in source.parents):
+                raise ValueError(f'Linked skill directory: {source.parent}')
+            files[target] = stable_read(source)
     for name in ('memories', 'memories_v2'):
         root = home / name
         if not root.is_dir() or root.is_symlink():
@@ -92,6 +100,10 @@ def collect(home: Path) -> dict[str, bytes]:
             raise ValueError(f'Unexpected automation definition: {source}')
         if definition.keys() - AUTOMATION_FIELDS:
             raise ValueError(f'Unknown automation fields in {source}; update the allowlist')
+        if 'model_prompt_sha256' in definition:
+            digest = definition['model_prompt_sha256']
+            if not isinstance(digest, str) or not re.fullmatch('[0-9a-fA-F]{64}', digest):
+                raise ValueError(f'Invalid model_prompt_sha256 in {source}')
         files[source.relative_to(home).as_posix()] = data
     state = json.loads(stable_read(home / '.codex-global-state.json', scan=False))
     selected = {key: state[key] for key in ROOT_KEYS if key in state}
@@ -134,7 +146,7 @@ def verify(snapshot: Path) -> dict[str, bytes]:
         path = Path(name)
         if path.is_absolute() or '..' in path.parts or path.as_posix() != name:
             raise ValueError('Unsafe snapshot path')
-        allowed = (name == 'global-state.json' or
+        allowed = (name == 'global-state.json' or name in STYLE_FILES or
                    (path.parts[0] in ('memories', 'memories_v2') and path.suffix == '.md') or
                    (len(path.parts) == 3 and path.parts[0] == 'automations' and
                     path.name == 'automation.toml'))
@@ -151,6 +163,8 @@ def verify(snapshot: Path) -> dict[str, bytes]:
         raise ValueError('Linked snapshot entry')
     if actual != set(files) | {'manifest.json'}:
         raise ValueError('Unexpected or missing snapshot files')
+    if files.keys() & STYLE_FILES.keys() and not STYLE_FILES.keys() <= files.keys():
+        raise ValueError('Incomplete writing skill')
     return files
 
 
@@ -159,7 +173,12 @@ def snapshot(config: dict[str, Any]) -> dict[str, Any]:
     home = Path(config.get('codex_home', '~/.codex')).expanduser().resolve()
     if repository.resolve().is_relative_to(home) or home.is_relative_to(repository.resolve()):
         raise ValueError('Backup repository must be separate from Codex data')
-    files = collect(home)
+    style = None
+    if 'writing_style_dir' in config:
+        style = Path(config['writing_style_dir']).expanduser().absolute()
+        if repository.resolve().is_relative_to(style) or style.is_relative_to(repository.resolve()):
+            raise ValueError('Backup repository must be separate from the writing skill')
+    files = collect(home, style)
     manifest = {'version': 1, 'files': {
         name: {'sha256': hashlib.sha256(data).hexdigest(), 'bytes': len(data)}
         for name, data in sorted(files.items())}}
@@ -195,8 +214,10 @@ def snapshot(config: dict[str, Any]) -> dict[str, Any]:
             if previous.exists():
                 previous.rename(destination)
             raise
-    readme = ('# Codex state backup\n\nPrivate text snapshots: memory, automation definitions, '
-              'and selected UI/project settings. No sessions or SQLite databases.\n\n'
+    readme = ('# Codex state backup\n\nPrivate snapshots include memory, automation definitions '
+              'and selected UI/project settings. Sessions and SQLite databases are excluded.\n\n'
+              'When `writing_style_dir` is configured, restore `skills/writing-style/` to '
+              '`~/.agents/skills/writing-style/` separately after extraction.\n\n'
               'Use `codex-state-backup restore --destination <new-directory>` to verify and '
               'extract the latest snapshot without changing the running application.\n'
               'Review definitions, pause automations, and rebind missing chats before importing.\n')
@@ -228,12 +249,13 @@ def install(config_path: Path, repository: Path) -> None:
     agent = Path.home() / 'Library/LaunchAgents' / f'{LABEL}.plist'
     if agent.exists():
         raise ValueError('LaunchAgent already exists; inspect it before replacing')
+    shims = Path.home() / '.local/share/mise/shims'
     content = {'Label': LABEL,
-               'ProgramArguments': [sys.executable, str(Path(__file__).absolute()),
+               'ProgramArguments': ['/usr/bin/env', 'python3', str(Path(__file__).absolute()),
                                     '--config', str(config_path), 'snapshot'],
                'StartCalendarInterval': {'Minute': 0}, 'RunAtLoad': True,
                'ProcessType': 'Background', 'LowPriorityIO': True, 'Umask': 0o077,
-               'EnvironmentVariables': {'PATH': '/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin'},
+               'EnvironmentVariables': {'PATH': f'{shims}:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin'},
                'StandardOutPath': str(logs / 'output.log'),
                'StandardErrorPath': str(logs / 'error.log')}
     write(agent, plistlib.dumps(content))
