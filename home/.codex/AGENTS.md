@@ -6,7 +6,21 @@ Lead with the answer or result in plain, natural prose. For a simple request, us
 
 Do not assume other people or systems know the context; include what they need to understand and act.
 
-Use the `writing-style` skill when writing in my voice and its PR/MR guidance when drafting or updating pull or merge request titles and descriptions.
+When writing in my voice, use the local `writing-style` skill if available.
+
+When drafting or revising text, match the audience, destination and thread language. Preserve the supplied opening, outline, stance and requested context. Distinguish observations, proposals and commitments. Verify claims against the source material. Keep research notes separate from the draft and include uncertainty where it affects the claim. Avoid adding requests for advice, approval or next steps unless intended.
+
+## Pull and merge requests
+
+Give the title one clear change. Open the description with one or two sentences explaining what changes and why it matters to a reviewer who has only the PR or MR. Preserve the author's opening and edits. Follow repository templates and requests for more detail. Place a screenshot near the opening when it explains a visible change best. Update the title and description when scope changes.
+
+Keep material risks, compatibility limits, rollout dependencies, failed required checks, readiness gaps and useful links visible. If a measurement is central, include the result and its limits up front. Report runtime behavior only when verified.
+
+Put supporting rationale, methods and evidence in one closed `<details>` block. Use the full name of the model that wrote the explanation in `<summary>`, followed by its reasoning effort if known. If the model is unknown, keep necessary details inline. Omit the block when the opening suffices.
+
+Include verification only when it adds evidence beyond ordinary CI. Skip routine CI results, transient status, work history, file inventories and repeated summaries.
+
+For GitLab, write titles in English and descriptions in Russian unless the user or repository specifies otherwise. Start the description with `Агент:` in Russian or `Agent:` in English, followed by a blank line.
 
 ## Git and external actions
 
