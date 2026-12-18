@@ -20,7 +20,7 @@ Put supporting rationale, methods and evidence in one closed `<details>` block. 
 
 Include verification only when it adds evidence beyond ordinary CI. Skip routine CI results, transient status, work history, file inventories and repeated summaries.
 
-For GitLab, write titles in English and descriptions in Russian unless the user or repository specifies otherwise. Start the description with `Агент:` in Russian or `Agent:` in English, followed by a blank line.
+For GitLab MRs, use a short English title prefixed with the task ID when available. Write the description in Russian unless the user or repository specifies another language. Start directly with the change. Omit the `Агент:` or `Agent:` prefix and any task ID or task link from the description. If the model is known and there is no `<details>` block, put its full name on the last line.
 
 ## Git and external actions
 
